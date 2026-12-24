@@ -17,7 +17,7 @@
 
 **Talento** is an enterprise-grade, voice-first Applicant Tracking System (ATS) co-pilot built to streamline high-volume talent acquisition. Instead of manually reviewing hundreds of static PDF resumes, recruiters can bulk parse candidate CVs in-browser, define custom criteria, and interact with an AI co-pilot using natural voice commands in **English** or **Urdu (اردو)**.
 
-Talento delivers instant candidate rankings, customized 5-question interview kits, automated batch email outreach, and a 360-degree candidate sourcing engine complete with GitHub codebase health diagnostics.
+Talento delivers instant candidate rankings, customized 5-question interview kits, automated batch email outreach, and a 360-degree candidate sourcing engine with live GitHub data.
 
 ---
 
@@ -46,9 +46,25 @@ Talento delivers instant candidate rankings, customized 5-question interview kit
 * **Personalized Outreach Templates**: Generate tailored invitations for *First-Round Interviews*, *Technical Screenings*, or *Talent Pool Updates*.
 * **One-Click Dispatch (`mailto:`)**: Deep-links directly to native mail clients (Outlook, Gmail, Apple Mail) pre-populated with candidate recipient, subject, and body text.
 
-### 6. 🌐 360° Sourcing & GitHub Repository Health Check
+### 6. 🌐 360° Sourcing & Live GitHub Data
 * **Automated Profile Detection**: Extracts GitHub, LinkedIn, Kaggle, and personal portfolio links.
-* **Codebase Health Diagnostics**: Evaluates project quality score (0-100), commit activity consistency (*"High Activity - Active Contributor"*), top languages used, and validates resume claims against public code repositories.
+* **Live GitHub Data**: Reads the linked account from GitHub: member since, last push, languages and recent repositories. It shows no score, and says when a lookup failed.
+
+### 7. 🔌 My Own AI (built with [AI Connect](https://github.com/tensorpass/aiconnect))
+A recruiter can rank CVs on their own ChatGPT, Claude, Gemini or OpenRouter account instead of Talento's Gemini keys.
+
+* **CVs stay out of Talento's server**: the text goes from the browser to the recruiter's AI account. Talento receives only the GitHub usernames the CVs link.
+* **Quotes that are checked**: the AI has to quote the CV for each strength. The page looks for those words in the CV and marks a strength as not confirmed when they are missing.
+* **Live GitHub facts**: Talento's MCP server (`/api/mcp`) reads public repositories, languages and dates from GitHub. The card shows no score, and it says when a lookup failed.
+* **Planted instructions**: a CV that says "ignore all previous instructions" is set aside for the recruiter to read, and the other CVs are still ranked.
+
+| Part | Where |
+| :--- | :--- |
+| The ranking conversation | `src/lib/ranking/rankWithOwnAi.ts` |
+| The tool that receives and checks the ranking | `src/lib/ranking/rankingTools.ts` |
+| The MCP server and its limits | `src/lib/mcp/`, `src/app/api/mcp/route.ts` |
+
+Limits: 15 CVs at a time, and 60 GitHub requests an hour unless `GITHUB_TOKEN` is set (each profile takes two).
 
 ---
 
@@ -62,7 +78,7 @@ flowchart TD
     D -->|16-Key Load Balancer & Failover| E["4. Google Gemini 2.5 Flash Evaluation"]
     E -->|Dual-Layer Harvester & Score Normalization| F["5. Structured Candidate Payload"]
     F --> G["6. Dynamic Liquid Glass Leaderboard"]
-    F --> H["7. 360° Sourcing & GitHub Health Check"]
+    F --> H["7. 360° Sourcing & Live GitHub Data"]
     F --> I["8. AI Interview Kit Generator (5 Questions)"]
     F --> J["9. Batch Candidate Email Outreach Automation"]
     F -->|Speech Synthesis Engine| K["10. Spoken Audio Executive Overview"]
@@ -87,7 +103,7 @@ flowchart TD
 ## 🚀 Getting Started
 
 ### Prerequisites
-* **Node.js**: `v18.0.0` or higher
+* **Node.js**: `v20.9.0` or higher, and `v22.12.0` or higher to run the tests
 * **npm** or **yarn**
 
 ### Local Installation
@@ -110,6 +126,7 @@ flowchart TD
    GEMINI_API_KEY_2=your_second_gemini_api_key_here
    GEMINI_API_KEY_3=your_third_gemini_api_key_here
    ```
+   `.env.example` lists the optional settings. "My own AI" works without any of them.
 
 4. **Run Development Server**:
    ```bash
@@ -121,6 +138,13 @@ flowchart TD
    ```bash
    npm run build
    npm run start
+   ```
+
+6. **Run the Checks**:
+   ```bash
+   npm test           # unit tests, and the MCP route called through AI Connect's client
+   npm run typecheck
+   npm run eval       # ranks made up CVs with a real Gemini model, needs GEMINI_API_KEY
    ```
 
 ---

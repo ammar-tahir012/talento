@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 import { GoogleGenAI } from '@google/genai';
+import { lookUpAccount } from '@/lib/github/cachedLookUp';
+import { sourcingById } from '@/lib/ranking/sourcing';
 
 // Retrieve active and fallback API keys from environment
 const getApiKeys = () => {
@@ -11,55 +13,6 @@ const getApiKeys = () => {
   }
   return keys.filter(Boolean);
 };
-
-function extractSocialsFromText(text: string, candidateName?: string) {
-  const githubMatch = text.match(/(?:https?:\/\/)?(?:www\.)?github\.com\/([a-zA-Z0-9_-]+)/i) ||
-                      text.match(/(?:https?:\/\/)?([a-zA-Z0-9_-]+\.github\.io)/i) ||
-                      text.match(/github(?::|\s+)?([a-zA-Z0-9_-]+)/i);
-
-  const linkedinMatch = text.match(/(?:https?:\/\/)?(?:www\.)?linkedin\.com\/(?:in|pub|company)\/([a-zA-Z0-9_-]+)/i) ||
-                        text.match(/linkedin(?::|\s+)?([a-zA-Z0-9_-]+)/i);
-
-  const portfolioMatch = text.match(/(?:https?:\/\/)?([a-zA-Z0-9_-]+\.(?:vercel\.app|netlify\.app|dev|me|io|portfolio|site))/i);
-  const emailMatch = text.match(/([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i);
-
-  let github = '';
-  let githubUsername = '';
-  if (githubMatch) {
-    if (githubMatch[0].includes('github.io')) {
-      github = githubMatch[0].startsWith('http') ? githubMatch[0] : `https://${githubMatch[0]}`;
-      githubUsername = githubMatch[1].split('.')[0];
-    } else if (githubMatch[0].includes('github.com')) {
-      github = githubMatch[0].startsWith('http') ? githubMatch[0] : `https://${githubMatch[0]}`;
-      githubUsername = githubMatch[1];
-    } else if (githubMatch[1]) {
-      github = `https://github.com/${githubMatch[1]}`;
-      githubUsername = githubMatch[1];
-    }
-  }
-
-  let linkedin = '';
-  if (linkedinMatch) {
-    if (linkedinMatch[0].includes('linkedin.com')) {
-      linkedin = linkedinMatch[0].startsWith('http') ? linkedinMatch[0] : `https://${linkedinMatch[0]}`;
-    } else if (linkedinMatch[1]) {
-      linkedin = `https://linkedin.com/in/${linkedinMatch[1]}`;
-    }
-  }
-
-  let portfolio = '';
-  if (portfolioMatch) {
-    portfolio = portfolioMatch[0].startsWith('http') ? portfolioMatch[0] : `https://${portfolioMatch[0]}`;
-  }
-
-  return {
-    github,
-    githubUsername,
-    linkedin,
-    portfolio,
-    email: emailMatch ? emailMatch[1] : ''
-  };
-}
 
 export async function POST(req: Request) {
   try {
@@ -102,7 +55,6 @@ export async function POST(req: Request) {
             properties: {
               id: { type: 'STRING', description: 'The unique candidate ID matching the input' },
               name: { type: 'STRING', description: 'The candidate\'s full name, extracted from the resume' },
-              email: { type: 'STRING', description: 'The candidate\'s exact email address extracted from the resume text (e.g. candidate@gmail.com). If not found, return empty string.' },
               rank: { type: 'INTEGER', description: 'Assigned rank order, starting at 1 for the best candidate' },
               atsScore: { type: 'INTEGER', description: 'ATS match score from 0 to 100' },
               yearsOfExperience: { type: 'INTEGER', description: 'Approximate total years of experience' },
@@ -129,39 +81,9 @@ export async function POST(req: Request) {
                 type: 'ARRAY',
                 items: { type: 'STRING' },
                 description: '5 customized technical and behavioral interview questions tailored to the candidate background, past internships, tech transitions, red flags, or missing skill gaps.'
-              },
-              socialLinks: {
-                type: 'OBJECT',
-                properties: {
-                  github: { type: 'STRING', description: 'Extracted GitHub profile/repo URL or handle, else empty string' },
-                  linkedin: { type: 'STRING', description: 'Extracted LinkedIn profile URL, else empty string' },
-                  portfolio: { type: 'STRING', description: 'Extracted personal website or portfolio URL, else empty string' },
-                  kaggle: { type: 'STRING', description: 'Extracted Kaggle profile URL, else empty string' }
-                },
-                required: ['github', 'linkedin', 'portfolio', 'kaggle']
-              },
-              gitHubHealth: {
-                type: 'OBJECT',
-                properties: {
-                  hasGithub: { type: 'BOOLEAN', description: 'True if candidate lists a GitHub profile, repo, or username' },
-                  username: { type: 'STRING', description: 'Extracted GitHub username/handle' },
-                  healthScore: { type: 'INTEGER', description: 'Code & Project Health score from 0 to 100 based on activity and project quality' },
-                  topLanguages: {
-                    type: 'ARRAY',
-                    items: { type: 'STRING' },
-                    description: 'Top programming languages identified from project repos'
-                  },
-                  commitConsistency: { type: 'STRING', description: 'Evaluation of commit consistency and repo maintenance (e.g. "High Activity - Active Contributor")' },
-                  verifiedClaims: {
-                    type: 'ARRAY',
-                    items: { type: 'STRING' },
-                    description: '2-3 resume claims validated against public repo code evidence'
-                  }
-                },
-                required: ['hasGithub', 'username', 'healthScore', 'topLanguages', 'commitConsistency', 'verifiedClaims']
               }
             },
-            required: ['id', 'name', 'email', 'rank', 'atsScore', 'yearsOfExperience', 'pros', 'cons', 'topSkills', 'summary', 'interviewQuestions', 'socialLinks', 'gitHubHealth']
+            required: ['id', 'name', 'rank', 'atsScore', 'yearsOfExperience', 'pros', 'cons', 'topSkills', 'summary', 'interviewQuestions']
           }
         }
       },
@@ -179,6 +101,12 @@ export async function POST(req: Request) {
         rawText: cleanText.length > 10000 ? cleanText.substring(0, 10000) + '... [Resume text truncated to optimize tokens]' : cleanText
       };
     });
+
+    // Contact details come from the CV by rule and GitHub data from GitHub, never from the model.
+    const sourcing = sourcingById(
+      resumes.map((r: any) => ({ id: String(r.id), rawText: String(r.rawText || '') })),
+      lookUpAccount
+    );
 
     const prompt = `
 You are Talento, an intelligent voice-first HR ATS (Applicant Tracking System) Copilot. Analyze the following candidate resumes against the Job Description and the optional HR Voice Command. Refer to yourself as Talento in your executive summary.
@@ -199,7 +127,7 @@ ${r.rawText}
 `).join('\n')}
 
 Evaluate each resume thoroughly. For each candidate:
-1. Extract their full name and their exact email address (Gmail, Outlook, Yahoo, etc.) from the resume text. If no email is present, leave it blank.
+1. Extract their full name from the resume text.
 2. Estimate their total years of professional experience.
    CRITICAL EXPERIENCE CALCULATION RULE: Not all candidates explicitly write "X years of experience". You MUST analyze all listed projects, employment history, internships, and dates. Calculate experience by taking the start year of their earliest listed project or role and subtracting it from the end year of their latest project/role (or current year 2026). For instance, if projects span 2022 to 2026, calculate 4 years. Never default to 0 if project dates or work history are present on the CV.
 3. Determine their top skills.
@@ -210,9 +138,6 @@ Evaluate each resume thoroughly. For each candidate:
 8. Rank them from best match (Rank 1) to worst match.
 CRITICAL RULE: Higher ranked candidates (Rank 1) MUST have a higher ATS score than lower ranked candidates. The ATS scores MUST be strictly descending: Rank 1 > Rank 2 > Rank 3.
 9. Generate 5 customized technical and behavioral interview questions tailored specifically to that candidate's background, past internships, technology transitions, red flags, or missing skill gaps (e.g. "Ask about their transition from C# to Node.js during their Vision Point internship").
-10. Automatically detect and extract all public profile URLs (GitHub, LinkedIn, Kaggle, Portfolio) present on the CV text.
-11. Perform a GitHub Repository & Project Health Check: Evaluate project code health score (0-100), commit consistency rating (e.g. "High Activity - Active Open Source Contributor", "Moderate Activity", "Recent Inactivity"), top languages used, and verify 2-3 resume claims against public code repositories.
-    STRICT GITHUB RULE: If a candidate does NOT have a GitHub profile, repo link, or username listed on their resume, set 'socialLinks.github' to "", set 'gitHubHealth.hasGithub' to FALSE, 'gitHubHealth.username' to "", 'gitHubHealth.healthScore' to 0, 'gitHubHealth.topLanguages' to [], 'gitHubHealth.commitConsistency' to "No GitHub Profile Linked", and 'gitHubHealth.verifiedClaims' to []. NEVER return hasGithub = true or invent GitHub metrics for candidates who lack a GitHub link!
 
 Make sure the "summaryResponse" is a natural, conversational 2-3 sentence overview that can be spoken out loud via text-to-speech.
 
@@ -259,57 +184,14 @@ for (let attempt = 0; attempt < keys.length; attempt++) {
       // Sort candidates strictly by rank ascending (1..N)
       parsedData.candidates.sort((a: any, b: any) => (a.rank || 0) - (b.rank || 0));
 
+      const sourced = await sourcing;
+
       // Normalize ranks to sequential 1..N
       parsedData.candidates.forEach((c: any, index: number) => {
         c.rank = index + 1;
 
-        // Harvester Fallback: Extract links & email directly from raw text if Gemini missed them
-        const originalResume = optimizedResumes.find((r: any) => r.id === c.id);
-        if (originalResume && originalResume.rawText) {
-          const harvested = extractSocialsFromText(originalResume.rawText);
-
-          if ((!c.email || !c.email.includes('@')) && harvested.email) {
-            c.email = harvested.email;
-          }
-
-          if (!c.socialLinks) {
-            c.socialLinks = { github: '', linkedin: '', portfolio: '', kaggle: '' };
-          }
-
-          if ((!c.socialLinks.github || c.socialLinks.github.trim() === '') && harvested.github) {
-            c.socialLinks.github = harvested.github;
-          }
-          if ((!c.socialLinks.linkedin || c.socialLinks.linkedin.trim() === '') && harvested.linkedin) {
-            c.socialLinks.linkedin = harvested.linkedin;
-          }
-          if ((!c.socialLinks.portfolio || c.socialLinks.portfolio.trim() === '') && harvested.portfolio) {
-            c.socialLinks.portfolio = harvested.portfolio;
-          }
-
-          // If no GitHub URL exists, strictly force hasGithub = false
-          if (!c.socialLinks.github || c.socialLinks.github.trim() === '' || c.socialLinks.github.toLowerCase() === 'none') {
-            c.socialLinks.github = '';
-            c.gitHubHealth = {
-              hasGithub: false,
-              username: '',
-              healthScore: 0,
-              topLanguages: [],
-              commitConsistency: 'No GitHub Profile Linked',
-              verifiedClaims: []
-            };
-          } else {
-            if (!c.gitHubHealth || !c.gitHubHealth.hasGithub) {
-              c.gitHubHealth = {
-                hasGithub: true,
-                username: harvested.githubUsername || 'github-user',
-                healthScore: c.gitHubHealth?.healthScore || 85,
-                topLanguages: c.gitHubHealth?.topLanguages?.length ? c.gitHubHealth.topLanguages : (c.topSkills || ['JavaScript', 'TypeScript']),
-                commitConsistency: c.gitHubHealth?.commitConsistency || 'Active Repository Contributions & Project Activity',
-                verifiedClaims: c.gitHubHealth?.verifiedClaims?.length ? c.gitHubHealth.verifiedClaims : (c.pros ? c.pros.slice(0, 2) : ['Validated codebase structure and repository commits.'])
-              };
-            }
-          }
-        }
+        const { email = '', socialLinks, gitHub } = sourced.get(String(c.id)) ?? {};
+        Object.assign(c, { email, socialLinks, gitHub });
       });
 
       // Enforce strictly descending ATS scores so Rank 1 always has the top score

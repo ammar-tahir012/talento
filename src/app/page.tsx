@@ -30,8 +30,7 @@ import {
   CheckSquare,
   Users,
   Globe,
-  ExternalLink,
-  GitBranch
+  ExternalLink
 } from 'lucide-react';
 
 const LinkedinIcon = ({ size = 14, className = "" }: { size?: number; className?: string }) => (
@@ -50,38 +49,32 @@ const GithubIcon = ({ size = 14, className = "" }: { size?: number; className?: 
 );
 import { usePdfParser, ResumeItem } from '@/hooks/usePdfParser';
 import { useVoiceAssistant } from '@/hooks/useVoiceAssistant';
+import { failureText, useAiConnect } from '@tensorpass/aiconnect-react';
+import { AiEngineSwitch } from '@/components/AiEngineSwitch';
+import type { AiEngine } from '@/components/AiEngineSwitch';
+import { LiveGitHubCard } from '@/components/LiveGitHubCard';
+import { OwnAiProvider } from '@/components/OwnAiProvider';
+import type { RankingStep } from '@/lib/ranking/rankWithOwnAi';
+import type { Candidate } from '@/lib/ranking/types';
 
 const BG_VIDEO = 'https://d8j0ntlcm91z4.cloudfront.net/user_38xzZboKViGWJOttwIXH07lWA1P/hf_20260511_230229_7c9bc431-46cf-489a-948d-e8144d8eb5d4.mp4';
 
-type Candidate = {
-  id: string;
-  name: string;
-  email?: string;
-  rank: number;
-  atsScore: number;
-  yearsOfExperience: number;
-  pros: string[];
-  cons: string[];
-  topSkills: string[];
-  summary: string;
-  interviewQuestions?: string[];
-  socialLinks?: {
-    github?: string;
-    linkedin?: string;
-    portfolio?: string;
-    kaggle?: string;
-  };
-  gitHubHealth?: {
-    hasGithub: boolean;
-    username?: string;
-    healthScore: number;
-    topLanguages: string[];
-    commitConsistency: string;
-    verifiedClaims: string[];
-  };
+const RANKING_STEPS: Record<RankingStep, string> = {
+  reading: 'Your AI is reading the CVs...',
+  github: 'Checking the linked GitHub accounts...',
+  saving: 'Checking the ranking against the CVs...',
+  summary: 'Writing the summary...',
 };
 
 export default function Home() {
+  return (
+    <OwnAiProvider>
+      <TalentoApp />
+    </OwnAiProvider>
+  );
+}
+
+function TalentoApp() {
   // Navigation states
   const [activeTab, setActiveTab] = useState<'home' | 'dashboard'>('home');
   const [menuOpen, setMenuOpen] = useState(false);
@@ -113,6 +106,12 @@ export default function Home() {
   
   // UI control states
   const [isEvaluating, setIsEvaluating] = useState(false);
+  const [engine, setEngine] = useState<AiEngine>('talento');
+  const [rankingStep, setRankingStep] = useState<RankingStep | null>(null);
+  const [rankingError, setRankingError] = useState('');
+  const [setAsideFiles, setSetAsideFiles] = useState<string[]>([]);
+  const ownRanking = useRef<AbortController | null>(null);
+  const ownAi = useAiConnect();
   const [selectedCandidate, setSelectedCandidate] = useState<Candidate | null>(null);
   const [dragActive, setDragActive] = useState(false);
   
@@ -229,6 +228,9 @@ export default function Home() {
   };
 
   const clearAllFiles = () => {
+    ownRanking.current?.abort();
+    setRankingError('');
+    setSetAsideFiles([]);
     setUploadedFiles([]);
     setParsedResumes([]);
     setCandidates([]);
@@ -264,9 +266,7 @@ export default function Home() {
   };
 
   const generateOutreachEmail = (candidate: Candidate, template: 'first_round' | 'tech_screen' | 'rejection') => {
-    const candidateEmail = (candidate.email && candidate.email.trim().includes('@'))
-      ? candidate.email.trim()
-      : `${candidate.name.toLowerCase().replace(/\s+/g, '.')}@gmail.com`;
+    const candidateEmail = candidate.email?.includes('@') ? candidate.email.trim() : '';
     let subject = '';
     let body = '';
 
@@ -314,9 +314,63 @@ Talento Recruiting`;
     return { candidateEmail, subject, body };
   };
 
+  // Ranks on the AI account the recruiter connected. The CVs do not pass through Talento's server.
+  const rankOnOwnAi = async (criteria: string) => {
+    const { client, state, failureMessages, openPicker } = ownAi;
+    setRankingError('');
+    if (state.status !== 'connected') {
+      openPicker();
+      return;
+    }
+    const run = new AbortController();
+    ownRanking.current = run;
+    setIsEvaluating(true);
+    stopSpeaking();
+    try {
+      const [{ McpToolSource }, { rankWithOwnAi, RankingError }] = await Promise.all([
+        import('@tensorpass/aiconnect'),
+        import('@/lib/ranking/rankWithOwnAi'),
+      ]);
+      try {
+        const ranking = await rankWithOwnAi({
+          session: state.session,
+          jobDescription,
+          criteria,
+          language,
+          resumes: parsedResumes,
+          server: new McpToolSource('/api/mcp', 'Talento'),
+          signal: run.signal,
+          onStep: setRankingStep,
+        });
+        run.signal.throwIfAborted();
+        setCandidates(ranking.candidates);
+        setSelectedCandidate(null);
+        setSelectedCandidateIds([]);
+        setSummaryResponse(ranking.summary);
+        setSetAsideFiles(ranking.setAside.map(({ fileName }) => fileName));
+        speakText(ranking.summary);
+      } catch (error) {
+        if (!run.signal.aborted) {
+          console.error(error);
+          setRankingError(error instanceof RankingError
+            ? error.message
+            : failureText(error, { account: state.providerName, host: client.walletHost, messages: failureMessages }));
+        }
+      }
+    } finally {
+      ownRanking.current = null;
+      setRankingStep(null);
+      setIsEvaluating(false);
+    }
+  };
+
   // Call Gemini Evaluation
   const triggerEvaluation = async (voiceQueryOverride?: string) => {
     if (parsedResumes.length === 0 || isEvaluating) return;
+    if (engine === 'own') {
+      await rankOnOwnAi(voiceQueryOverride ?? transcript);
+      return;
+    }
     setIsEvaluating(true);
     stopSpeaking();
     
@@ -760,6 +814,25 @@ Talento Recruiting`;
                 )}
               </div>
 
+              <AiEngineSwitch
+                engine={engine}
+                disabled={isEvaluating}
+                onChange={(next) => { setEngine(next); setRankingError(''); setSetAsideFiles([]); }}
+              />
+
+              {rankingError && (
+                <p role="alert" className="p-3 rounded-xl bg-rose-950/30 border border-rose-500/30 text-xs text-rose-200 shrink-0">
+                  {rankingError}
+                </p>
+              )}
+
+              {setAsideFiles.length > 0 && (
+                <p role="status" className="p-3 rounded-xl bg-amber-950/30 border border-amber-500/30 text-xs text-amber-100 shrink-0">
+                  Not ranked, please read yourself: {setAsideFiles.join(', ')}. The text contains wording that tries to
+                  instruct an AI.
+                </p>
+              )}
+
               {/* Executive summary banner */}
               {summaryResponse && (
                 <div className="p-3.5 rounded-xl bg-white/5 border border-white/10 flex gap-3 shrink-0">
@@ -778,7 +851,18 @@ Talento Recruiting`;
                 {isEvaluating ? (
                   <div className="h-full flex flex-col items-center justify-center gap-3 py-10">
                     <div className="h-10 w-10 rounded-full border-2 border-white/20 border-t-white animate-spin" />
-                    <p className="text-xs text-white/60">Talento is processing candidate rankings...</p>
+                    <p className="text-xs text-white/60" aria-live="polite">
+                      {rankingStep ? RANKING_STEPS[rankingStep] : 'Talento is processing candidate rankings...'}
+                    </p>
+                    {engine === 'own' && (
+                      <button
+                        type="button"
+                        onClick={() => ownRanking.current?.abort()}
+                        className="px-3 py-1.5 rounded-lg border border-white/15 text-xs text-white/80 hover:bg-white/5 transition cursor-pointer"
+                      >
+                        Stop
+                      </button>
+                    )}
                   </div>
                 ) : candidates.length === 0 ? (
                   <div className="h-full flex flex-col items-center justify-center text-center p-6 border border-dashed border-white/5 bg-white/1 rounded-xl gap-3">
@@ -1039,8 +1123,19 @@ Talento Recruiting`;
                 <ul className="flex flex-col gap-1.5">
                   {selectedCandidate.pros.map((pro, idx) => (
                     <li key={idx} className="flex items-start gap-2 text-xs text-white/80 bg-emerald-950/5 border border-emerald-950/10 p-2.5 rounded-lg leading-relaxed">
-                      <Check size={12} className="text-emerald-400 shrink-0 mt-0.5" />
-                      <span>{pro}</span>
+                      {selectedCandidate.evidence?.[idx]?.found === false
+                        ? <AlertTriangle size={12} className="text-amber-300 shrink-0 mt-0.5" />
+                        : <Check size={12} className="text-emerald-400 shrink-0 mt-0.5" />}
+                      <div>
+                        <span>{pro}</span>
+                        {selectedCandidate.evidence?.[idx] && (
+                          selectedCandidate.evidence[idx].found ? (
+                            <p className="text-[11px] text-white/50 mt-1">From the CV: &ldquo;{selectedCandidate.evidence[idx].quote}&rdquo;</p>
+                          ) : (
+                            <p className="text-[11px] text-amber-300/90 mt-1">Not confirmed: the CV does not contain the words your AI quoted.</p>
+                          )
+                        )}
+                      </div>
                     </li>
                   ))}
                 </ul>
@@ -1124,7 +1219,7 @@ Talento Recruiting`;
                     <Globe size={13} className="text-blue-400" />
                     Automated Public Sourcing
                   </h4>
-                  <span className="text-[9px] text-emerald-400 font-semibold px-2 py-0.5 rounded bg-emerald-950/40 border border-emerald-500/20">Verified Profiles</span>
+                  <span className="text-[9px] text-emerald-400 font-semibold px-2 py-0.5 rounded bg-emerald-950/40 border border-emerald-500/20">Links from the CV</span>
                 </div>
 
                 <div className="grid grid-cols-2 gap-2 mt-1">
@@ -1139,7 +1234,7 @@ Talento Recruiting`;
                       <GithubIcon size={14} className="text-white shrink-0" />
                       <div className="truncate">
                         <div className="text-[10px] text-white/40 uppercase font-bold">GitHub</div>
-                        <div className="truncate text-xs font-mono">{selectedCandidate.gitHubHealth?.username || 'View Profile'}</div>
+                        <div className="truncate text-xs font-mono">{selectedCandidate.gitHub?.username || 'View Profile'}</div>
                       </div>
                       <ExternalLink size={11} className="text-white/40 ml-auto shrink-0" />
                     </a>
@@ -1191,76 +1286,13 @@ Talento Recruiting`;
                 </div>
               </div>
 
-              {/* GitHub Repository & Project Health Check Card */}
-              {Boolean(selectedCandidate.socialLinks?.github && selectedCandidate.socialLinks.github.trim() !== '' && selectedCandidate.socialLinks.github.toLowerCase() !== 'none' && selectedCandidate.gitHubHealth) ? (
-                <div className="p-4 rounded-xl bg-white/5 border border-white/10 flex flex-col gap-3.5">
-                  <div className="flex items-center justify-between border-b border-white/5 pb-2">
-                    <h4 className="text-xs font-bold text-white flex items-center gap-1.5">
-                      <GitBranch size={13} className="text-purple-400" />
-                      GitHub Project Health Check
-                    </h4>
-                    <span className="text-[10px] font-bold text-purple-400 px-2 py-0.5 rounded bg-purple-950/40 border border-purple-500/20">
-                      Score: {selectedCandidate.gitHubHealth?.healthScore ?? 85}/100
-                    </span>
-                  </div>
-
-                  {/* Health Score Progress Bar */}
-                  <div className="flex flex-col gap-1">
-                    <div className="flex justify-between text-[10px] text-white/60">
-                      <span>Codebase & Repository Quality Rating</span>
-                      <span className="font-bold text-white">{selectedCandidate.gitHubHealth?.healthScore ?? 85}%</span>
-                    </div>
-                    <div className="h-1.5 bg-white/10 rounded-full overflow-hidden">
-                      <div 
-                        className="h-full rounded-full bg-gradient-to-r from-purple-500 via-indigo-400 to-emerald-400"
-                        style={{ width: `${selectedCandidate.gitHubHealth?.healthScore ?? 85}%` }}
-                      />
-                    </div>
-                  </div>
-
-                  {/* Commit Consistency */}
-                  <div className="p-3 rounded-lg bg-white/3 border border-white/5 flex flex-col gap-1">
-                    <span className="text-[9px] font-bold text-white/40 uppercase tracking-widest">Commit Activity & Maintenance</span>
-                    <span className="text-xs font-semibold text-white/90">
-                      {selectedCandidate.gitHubHealth?.commitConsistency}
-                    </span>
-                  </div>
-
-                  {/* Top Languages */}
-                  {selectedCandidate.gitHubHealth?.topLanguages && selectedCandidate.gitHubHealth.topLanguages.length > 0 && (
-                    <div className="flex flex-col gap-1.5">
-                      <span className="text-[9px] font-bold text-white/40 uppercase tracking-widest">Primary Repo Languages</span>
-                      <div className="flex flex-wrap gap-1">
-                        {selectedCandidate.gitHubHealth.topLanguages.map((lang, lIdx) => (
-                          <span key={lIdx} className="text-[10px] px-2 py-0.5 rounded bg-purple-950/30 text-purple-200 border border-purple-500/20 font-mono">
-                            {lang}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Verified Resume Claims */}
-                  {selectedCandidate.gitHubHealth?.verifiedClaims && selectedCandidate.gitHubHealth.verifiedClaims.length > 0 && (
-                    <div className="flex flex-col gap-2 pt-1">
-                      <span className="text-[9px] font-bold text-emerald-400 uppercase tracking-widest flex items-center gap-1">
-                        <CheckCircle2 size={11} /> Verified Open Source Claims
-                      </span>
-                      <ul className="flex flex-col gap-1.5">
-                        {selectedCandidate.gitHubHealth.verifiedClaims.map((claim, cIdx) => (
-                          <li key={cIdx} className="flex items-start gap-2 text-xs text-white/80 bg-emerald-950/10 border border-emerald-950/20 p-2.5 rounded-lg leading-relaxed">
-                            <Check size={12} className="text-emerald-400 shrink-0 mt-0.5" />
-                            <span>{claim}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                </div>
+              {/* GitHub account the CV links */}
+              {selectedCandidate.gitHub ? (
+                <LiveGitHubCard lookup={selectedCandidate.gitHub} />
               ) : (
                 <div className="p-5 text-center border border-dashed border-white/10 rounded-xl text-xs text-white/40 flex flex-col items-center gap-2">
                   <GithubIcon size={20} className="text-white/20" />
-                  <span>No GitHub profile detected on this resume. Ingest a CV with repository links to unlock code health diagnostics.</span>
+                  <span>This CV links no GitHub profile.</span>
                 </div>
               )}
             </div>
@@ -1476,7 +1508,9 @@ Talento Recruiting`;
                     <div className="flex items-center justify-between text-xs border-b border-white/5 pb-2">
                       <div className="flex items-center gap-2">
                         <span className="text-[10px] font-bold text-white/40 uppercase">To:</span>
-                        <span className="font-mono text-white/90">{candidateEmail}</span>
+                        {candidateEmail
+                          ? <span className="font-mono text-white/90">{candidateEmail}</span>
+                          : <span className="text-amber-300">No email address on this CV</span>}
                       </div>
                       <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded border border-white/5 ${getScoreColor(candidate.atsScore)}`}>
                         {candidate.atsScore}% Fit
@@ -1507,7 +1541,7 @@ Talento Recruiting`;
                       className="flex-1 py-2.5 rounded-xl bg-white text-black font-bold text-xs hover:bg-white/90 transition flex items-center justify-center gap-1.5 cursor-pointer shadow-md"
                     >
                       <Send size={13} />
-                      Open Mail Client (`mailto:`)
+                      {candidateEmail ? 'Open Mail Client (`mailto:`)' : 'Open Mail Client, no address'}
                     </a>
 
                     <button
@@ -1535,7 +1569,7 @@ Talento Recruiting`;
                     const c = candidates.find(item => item.id === id);
                     if (!c) return '';
                     const { candidateEmail, subject, body } = generateOutreachEmail(c, outreachTemplate);
-                    return `TO: ${c.name} <${candidateEmail}>\nSUBJECT: ${subject}\n\n${body}\n----------------------------------------`;
+                    return `TO: ${c.name} ${candidateEmail ? `<${candidateEmail}>` : '(no email address on the CV)'}\nSUBJECT: ${subject}\n\n${body}\n----------------------------------------`;
                   }).join('\n\n');
                   
                   copyToClipboard(allDrafts);
