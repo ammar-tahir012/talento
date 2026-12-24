@@ -55,7 +55,7 @@ describe('ranking on the recruiter\'s own AI', () => {
     expect(candidates[0]).toMatchObject({ email: 'sara@mail.example', gitHub: { status: 'not_found', username: 'sarak' } });
     expect(candidates[0].evidence).toEqual([{ claim: 'Shipped it', quote: 'React checkout used by 40,000 shoppers', found: true }]);
     expect(candidates[1].gitHub).toBeUndefined();
-    expect(steps).toEqual(['reading', 'github', 'saving', 'summary']);
+    expect(steps).toEqual(['reading', 'github', 'scoring', 'saving', 'summary']);
   });
 
   test('sends Talento\'s server the usernames and no word of a CV', async () => {

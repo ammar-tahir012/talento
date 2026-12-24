@@ -62,6 +62,7 @@ const BG_VIDEO = 'https://d8j0ntlcm91z4.cloudfront.net/user_38xzZboKViGWJOttwIXH
 const RANKING_STEPS: Record<RankingStep, string> = {
   reading: 'Your AI is reading the CVs...',
   github: 'Checking the linked GitHub accounts...',
+  scoring: 'Your AI is scoring the CVs...',
   saving: 'Checking the ranking against the CVs...',
   summary: 'Writing the summary...',
 };

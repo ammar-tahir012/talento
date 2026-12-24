@@ -22,7 +22,7 @@ const MAX_RESUME_TEXT = 20_000;
 const MAX_ALL_RESUMES = 180_000;
 
 export type RankingLanguage = 'en-US' | 'ur-PK';
-export type RankingStep = 'reading' | 'github' | 'saving' | 'summary';
+export type RankingStep = 'reading' | 'github' | 'scoring' | 'saving' | 'summary';
 
 export interface RankingRequest {
   session: ProviderSession;
@@ -225,11 +225,8 @@ export async function rankWithOwnAi(request: RankingRequest): Promise<Ranking> {
     guard: createChatGuard({ maxInputLength: MAX_JOB_DESCRIPTION + 6_000, maxAttachmentText: MAX_ALL_RESUMES + 2_000 }),
     signal,
     onToolCall: ({ name }) => onStep?.(name === SUBMIT_TOOL ? 'saving' : 'github'),
-    onToolResult: ({ name }) => {
-      if (name === SUBMIT_TOOL && tools.accepted) {
-        onStep?.('summary');
-      }
-    },
+    // After a tool's answer the model works on: on the summary once its ranking is accepted, and on the scores before.
+    onToolResult: () => onStep?.(tools.accepted ? 'summary' : 'scoring'),
   });
   const summary = await spokenSummary(conversation, () => tools.accepted !== null, signal);
   if (!tools.accepted) {
